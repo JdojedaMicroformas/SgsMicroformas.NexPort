@@ -115,7 +115,7 @@ public static class Settings
             return null;
         }
         results.Add(new(user, db, server, Review.Ready));
-        if (passwords == null) return null;
+        if (passwords == null || !passwords.ContainsKey(user)) return null;
         foreach (string k in new[] { "server", "password" }.OrderByDescending(k => fields[k].Index))
         {
             var g = fields[k];

@@ -99,7 +99,7 @@ public class MainWindow : Form
             panel.RowStyles.Add(new RowStyle(h == 0 ? SizeType.Percent : SizeType.Absolute, h == 0 ? 100 : h));
         panel.Controls.Add(new Label
         {
-            Text = $"   NexPort    /    {LocalProfile.Current.Database}      •      Preparación sin conexión SQL",
+            Text = $"   NexPort    /    {LocalProfile.Current.Database}      •      Migración de conexiones SQL",
             Font = new Font("Segoe UI Semibold", 16),
             BackColor = Ink,
             ForeColor = Color.White,
@@ -164,7 +164,20 @@ public class MainWindow : Form
         panel.Controls.Add(status);
         var bottom = new FlowLayoutPanel { Dock = DockStyle.Fill };
         prepare = ActionButton("2   Preparar paquete", () => Run(Prepare), true);
-        bottom.Controls.AddRange([prepare, ActionButton("Aplicar o retomar paquete…", () => Run(Apply))]);
+        bottom.Controls.AddRange([prepare, ActionButton("Aplicar o retomar paquete…", () => Run(Apply)),
+            ActionButton("Conexión y rotación SQL…", () =>
+            {
+                try
+                {
+                    var profile = new Profile(machine.Text.Trim(), source.Text.Trim(), target.Text.Trim());
+                    profile.Validate();
+                    using var window = new SqlWindow(profile, roots.ToArray());
+                    window.ShowDialog(this);
+                    if (window.Executed) ResetReview();
+                }
+                catch (InvalidOperationException ex) { status.Text = ex.Message; }
+                return Task.CompletedTask;
+            }, true)]);
         panel.Controls.Add(bottom);
         ResetReview();
     }

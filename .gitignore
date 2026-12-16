@@ -6,6 +6,8 @@ TestResults/
 *.dpapi
 *.sql
 Reporte_*.json
+Resultado_SQL.json
+Operacion.lock
 *.local.json
 appsettings*.json
 .env

@@ -6,7 +6,7 @@ using System.Text.Json;
 
 namespace NexPort;
 
-public static class Packages
+public static partial class Packages
 {
     public static readonly string Envelope = $"Cambios_{LocalProfile.Current.Database}.dpapi", Report = $"Reporte_{LocalProfile.Current.Database}.json",
         Backup = $"Originales_{LocalProfile.Current.Database}.dpapi", Diagnostic = $"01_Diagnostico_{LocalProfile.Current.Database}.sql", Batch = $"02_Aplicar_Logins_{LocalProfile.Current.Database}.sql";
@@ -136,23 +136,12 @@ public static class Packages
             throw new InvalidOperationException("Confirmacion_SQL incorrecta. No se aplicaron cambios.");
 
         var states = package.Files.ToDictionary(c => c.Path, State);
-        var backup = Path.Combine(folder, Backup);
         if (states.ContainsValue("Modificado externamente"))
         {
             SaveReport(folder, package, states, "Detenido por cambios externos");
             return states;
         }
-        if (!File.Exists(backup))
-        {
-            if (states.ContainsValue("Aplicado")) throw new InvalidOperationException("Falta el respaldo original.");
-            var originals = package.Files.ToDictionary(c => c.Path, c => Inventory.Read(c.Path));
-            var temp = Path.Combine(folder, Path.GetRandomFileName());
-            File.WriteAllBytes(temp, Seal(originals));
-            File.Move(temp, backup);
-        }
-        var saved = Open<Dictionary<string, byte[]>>(backup);
-        if (package.Files.Any(c => !saved.ContainsKey(c.Path) || Settings.Hash(saved[c.Path]) != c.Before))
-            throw new InvalidOperationException("El respaldo no corresponde a los originales.");
+        EnsureBackup(package.Files, folder, states);
         try
         {
             foreach (var change in package.Files)
@@ -160,23 +149,9 @@ public static class Packages
                 states[change.Path] = State(change);
                 if (states[change.Path] == "Aplicado") continue;
                 if (states[change.Path] != "Pendiente") break;
-                var temp = Path.Combine(Path.GetDirectoryName(change.Path)!, Path.GetRandomFileName());
-                var file = new FileInfo(change.Path);
-                var security = file.GetAccessControl();
-                security.SetAccessRuleProtection(true, true);
-                try
-                {
-                    using (var stream = new FileInfo(temp).Create(FileMode.CreateNew, FileSystemRights.Write,
-                        FileShare.None, 4096, FileOptions.WriteThrough, security))
-                        stream.Write(change.Data);
-                    states[change.Path] = State(change);
-                    if (states[change.Path] != "Pendiente") break;
-                    File.Replace(temp, change.Path, null);
-                    states[change.Path] = State(change);
-                    if (states[change.Path] != "Aplicado") break;
-                    SaveReport(folder, package, states, "En curso");
-                }
-                finally { File.Delete(temp); }
+                states[change.Path] = Publish(change);
+                if (states[change.Path] != "Aplicado") break;
+                SaveReport(folder, package, states, "En curso");
             }
         }
         finally
@@ -185,5 +160,42 @@ public static class Packages
                 ? "Archivos aplicados. Acceso SQL sin verificar" : "Interrumpido. Revise los archivos antes de retomar");
         }
         return states;
+    }
+
+    static void EnsureBackup(Change[] files, string folder, Dictionary<string,string> states)
+    {
+        var backup = Path.Combine(folder, Backup);
+        if (!File.Exists(backup))
+        {
+            if (states.ContainsValue("Aplicado")) throw new InvalidOperationException("Falta el respaldo original.");
+            var originals = files.ToDictionary(c => c.Path, c => Inventory.Read(c.Path));
+            var temp = Path.Combine(folder, Path.GetRandomFileName());
+            File.WriteAllBytes(temp, Seal(originals));
+            File.Move(temp, backup);
+        }
+        var saved = Open<Dictionary<string, byte[]>>(backup);
+        if (files.Any(c => !saved.ContainsKey(c.Path) || Settings.Hash(saved[c.Path]) != c.Before))
+            throw new InvalidOperationException("El respaldo no corresponde a los originales.");
+    }
+
+    static string Publish(Change change)
+    {
+        var state = State(change);
+        if (state != "Pendiente") return state;
+        var temp = Path.Combine(Path.GetDirectoryName(change.Path)!, Path.GetRandomFileName());
+        var file = new FileInfo(change.Path);
+        var security = file.GetAccessControl();
+        security.SetAccessRuleProtection(true, true);
+        try
+        {
+            using (var stream = new FileInfo(temp).Create(FileMode.CreateNew, FileSystemRights.Write,
+                FileShare.None, 4096, FileOptions.WriteThrough, security))
+                stream.Write(change.Data);
+            state = State(change);
+            if (state != "Pendiente") return state;
+            File.Replace(temp, change.Path, null);
+            return State(change);
+        }
+        finally { File.Delete(temp); }
     }
 }

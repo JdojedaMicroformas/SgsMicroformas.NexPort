@@ -2,6 +2,58 @@ namespace NexPort;
 
 public static class SqlScripts
 {
+    public const string Resolve = """
+            DECLARE @Plan TABLE(nombre sysname PRIMARY KEY, usuario sysname NULL, sidUsuario varbinary(85) NULL,
+                loginActual sysname NULL, sidLogin varbinary(85) NULL, vinculado sysname NULL, accion nvarchar(100));
+            INSERT @Plan
+            SELECT r.nombre, u.name, u.sid, s.name, s.sid, v.name,
+              CASE
+                WHEN r.nombre IN (N'sa',N'dbo',N'guest') OR s.principal_id = 1 OR r.nombre LIKE N'##%'
+                    THEN N'Cuenta protegida'
+                WHEN u.principal_id IS NULL THEN N'Usuario ausente'
+                WHEN u.principal_id <= 4 OR u.type <> 'S' OR u.authentication_type <> 1 OR DATALENGTH(u.sid) <> 16
+                    THEN N'Usuario no compatible'
+                WHEN s.type <> 'S' THEN N'Login no SQL'
+                WHEN s.is_disabled = 1 THEN N'Login deshabilitado'
+                WHEN EXISTS (SELECT 1 FROM sys.server_role_members WHERE member_principal_id=s.principal_id)
+                  OR EXISTS (SELECT 1 FROM sys.server_permissions WHERE grantee_principal_id=s.principal_id
+                        AND state IN ('G','W') AND permission_name <> 'CONNECT SQL')
+                  OR EXISTS (SELECT 1 FROM sys.databases WHERE owner_sid IN (s.sid,u.sid))
+                  OR EXISTS (SELECT 1 FROM sys.database_role_members m JOIN sys.database_principals d
+                        ON d.principal_id=m.role_principal_id WHERE m.member_principal_id=u.principal_id
+                        AND d.name IN ('db_owner','db_securityadmin','db_accessadmin','db_ddladmin'))
+                    THEN N'Cuenta privilegiada'
+                WHEN EXISTS (SELECT 1 FROM sys.database_principals o WHERE o.sid IN (s.sid,u.sid)
+                             AND o.principal_id <> u.principal_id)
+                  OR (v.principal_id IS NOT NULL AND (s.principal_id IS NULL OR v.principal_id <> s.principal_id))
+                    THEN N'Conflicto de SID'
+                WHEN s.principal_id IS NULL THEN N'Crear con SID'
+                WHEN s.sid = u.sid THEN N'Rotar'
+                ELSE N'Vincular y rotar'
+              END
+            FROM @Solicitudes r
+            LEFT JOIN sys.database_principals u ON u.name=r.nombre
+            LEFT JOIN sys.server_principals s ON s.name COLLATE DATABASE_DEFAULT=r.nombre
+            LEFT JOIN sys.server_principals v ON v.sid=u.sid;
+            SELECT nombre, usuario, CONVERT(varchar(172),sidUsuario,1) AS SID_Usuario, loginActual,
+                   CONVERT(varchar(172),sidLogin,1) AS SID_Login, vinculado, accion FROM @Plan ORDER BY nombre;
+            """;
+
+    public static string ApplyOne => $"""
+                IF @a=N'Crear con SID'
+                    SET @cmd=N'CREATE LOGIN '+QUOTENAME(@n)+N' WITH PASSWORD='+QUOTENAME(@p,'''')
+                        +N', SID='+CONVERT(nvarchar(172),@sid,1)
+                        +N', DEFAULT_DATABASE=[{LocalProfile.Current.Database}], DEFAULT_LANGUAGE=[Español], CHECK_POLICY=ON, CHECK_EXPIRATION=OFF;';
+                ELSE
+                    SET @cmd=N'ALTER LOGIN '+QUOTENAME(@n)+N' WITH PASSWORD='+QUOTENAME(@p,'''')+N';';
+                EXEC sys.sp_executesql @cmd;
+                IF @a=N'Vincular y rotar'
+                BEGIN
+                    SET @cmd=N'ALTER USER '+QUOTENAME(@n)+N' WITH LOGIN='+QUOTENAME(@n)+N';';
+                    EXEC sys.sp_executesql @cmd;
+                END;
+                """;
+
     static string Literal(string text) => "N'" + text.Replace("'", "''") + "'";
 
     public static string Generate(Review review, Dictionary<string, string>? passwords = null, string? confirmation = null)
@@ -45,42 +97,7 @@ public static class SqlScripts
                 BEGIN TRY
                 BEGIN TRANSACTION;
                 """ + "\n";
-        sql += """
-            DECLARE @Plan TABLE(nombre sysname PRIMARY KEY, usuario sysname, sidUsuario varbinary(85),
-                loginActual sysname, sidLogin varbinary(85), vinculado sysname, accion nvarchar(100));
-            INSERT @Plan
-            SELECT r.nombre, u.name, u.sid, s.name, s.sid, v.name,
-              CASE
-                WHEN r.nombre IN (N'sa',N'dbo',N'guest') OR s.principal_id = 1 OR r.nombre LIKE N'##%'
-                    THEN N'Cuenta protegida'
-                WHEN u.principal_id IS NULL THEN N'Usuario ausente'
-                WHEN u.principal_id <= 4 OR u.type <> 'S' OR u.authentication_type <> 1 OR DATALENGTH(u.sid) <> 16
-                    THEN N'Usuario no compatible'
-                WHEN s.type <> 'S' THEN N'Login no SQL'
-                WHEN s.is_disabled = 1 THEN N'Login deshabilitado'
-                WHEN EXISTS (SELECT 1 FROM sys.server_role_members WHERE member_principal_id=s.principal_id)
-                  OR EXISTS (SELECT 1 FROM sys.server_permissions WHERE grantee_principal_id=s.principal_id
-                        AND state IN ('G','W') AND permission_name <> 'CONNECT SQL')
-                  OR EXISTS (SELECT 1 FROM sys.databases WHERE owner_sid IN (s.sid,u.sid))
-                  OR EXISTS (SELECT 1 FROM sys.database_role_members m JOIN sys.database_principals d
-                        ON d.principal_id=m.role_principal_id WHERE m.member_principal_id=u.principal_id
-                        AND d.name IN ('db_owner','db_securityadmin','db_accessadmin','db_ddladmin'))
-                    THEN N'Cuenta privilegiada'
-                WHEN EXISTS (SELECT 1 FROM sys.database_principals o WHERE o.sid IN (s.sid,u.sid)
-                             AND o.principal_id <> u.principal_id)
-                  OR (v.principal_id IS NOT NULL AND (s.principal_id IS NULL OR v.principal_id <> s.principal_id))
-                    THEN N'Conflicto de SID'
-                WHEN s.principal_id IS NULL THEN N'Crear con SID'
-                WHEN s.sid = u.sid THEN N'Rotar'
-                ELSE N'Vincular y rotar'
-              END
-            FROM @Solicitudes r
-            LEFT JOIN sys.database_principals u ON u.name=r.nombre
-            LEFT JOIN sys.server_principals s ON s.name COLLATE DATABASE_DEFAULT=r.nombre
-            LEFT JOIN sys.server_principals v ON v.sid=u.sid;
-            SELECT nombre, usuario, CONVERT(varchar(172),sidUsuario,1) AS SID_Usuario, loginActual,
-                   CONVERT(varchar(172),sidLogin,1) AS SID_Login, vinculado, accion FROM @Plan ORDER BY nombre;
-            """;
+        sql += Resolve;
         if (!apply) return sql;
         return sql + "\n" + $"""
             IF EXISTS (SELECT 1 FROM @Plan WHERE accion NOT IN (N'Crear con SID',N'Vincular y rotar',N'Rotar'))
@@ -92,18 +109,7 @@ public static class SqlScripts
             FETCH NEXT FROM cuentas INTO @n,@p,@sid,@a;
             WHILE @@FETCH_STATUS=0
             BEGIN
-                IF @a=N'Crear con SID'
-                    SET @cmd=N'CREATE LOGIN '+QUOTENAME(@n)+N' WITH PASSWORD='+QUOTENAME(@p,'''')
-                        +N', SID='+CONVERT(nvarchar(172),@sid,1)
-                        +N', DEFAULT_DATABASE=[{LocalProfile.Current.Database}], DEFAULT_LANGUAGE=[Español], CHECK_POLICY=ON, CHECK_EXPIRATION=OFF;';
-                ELSE
-                    SET @cmd=N'ALTER LOGIN '+QUOTENAME(@n)+N' WITH PASSWORD='+QUOTENAME(@p,'''')+N';';
-                EXEC sys.sp_executesql @cmd;
-                IF @a=N'Vincular y rotar'
-                BEGIN
-                    SET @cmd=N'ALTER USER '+QUOTENAME(@n)+N' WITH LOGIN='+QUOTENAME(@n)+N';';
-                    EXEC sys.sp_executesql @cmd;
-                END;
+                {ApplyOne}
                 FETCH NEXT FROM cuentas INTO @n,@p,@sid,@a;
             END;
             CLOSE cuentas;
