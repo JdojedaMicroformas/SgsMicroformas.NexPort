@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="NexPort.Core/NexPort.Core.csproj" />
+  <Project Path="NexPort.Windows/NexPort.Windows.csproj" />
+  <Project Path="NexPort.Desktop/NexPort.Desktop.csproj" />
+  <Project Path="NexPort.Tests/NexPort.Tests.csproj" />
+</Solution>
